@@ -20,7 +20,7 @@ let config = {
         pixelArt: true  // prevent pixel art from getting blurred when scaled
     },
     width: 600,
-    height: 700,
+    height: 900,
     scene: [ArrayBoom]
 }
 
