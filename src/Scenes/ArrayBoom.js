@@ -12,8 +12,9 @@ class ArrayBoom extends Phaser.Scene {
         this.myScore = 0;
 
         // === LIVES SYSTEM (TWEAKABLE) ===
-        this.lives = 3;
+        this.lives = 10;
         this.isGameOver = false;
+        this.isGameWon = false;
         this.isRespawning = false;
         this.gameFrozen = false;
         this.invincible = false;
@@ -84,12 +85,13 @@ class ArrayBoom extends Phaser.Scene {
         this.KING_SPAWN_DELAY = 30000;
         this.KING_MOVE_DISTANCE = 0.25;        // 2/5 from top
         this.KING_SPEED = 450;                  // 150 * 3 (200% faster) — tweak here
-        this.KING_FIRE_RATE = 1000;           // 8-bullet fan every 2s — tweak here
+        this.KING_FIRE_RATE = 500;           // 8-bullet fan every 2s — tweak here
         this.KING_BULLET_COUNT = 8;           // Bullets per fan — tweak here
         this.KING_BULLET_SPEED = 250;         // Speed of King's bullets — tweak here
         this.KING_JACK_RESPAWN_INTERVAL = 10000; // Respawn jacks every 10s — tweak here
         this.KING_JACK_COUNT = 4;             // Number of jacks per wave — tweak here
         this.kingSpawned = false;
+        this.kingDefeatedTime = 0;
 
         // === PLAYER DAMAGE (TWEAKABLE) ===
         this.playerDamage = 1;
@@ -118,6 +120,34 @@ class ArrayBoom extends Phaser.Scene {
         // === PROGRESS BARS (TWEAKABLE) ===
         this.energyPointCount = 0;
         this.ULTIMATE_MAX = 100;
+        // === ULTIMATE SYSTEM ===
+        this.ultimateActive = false;
+        this.ultimateTimer = 0;
+        this.ultimateLaserParts = [];
+        this.ultimateFireRingBullets = [];
+        this.ultimateLaserDamageTimer = 0;
+
+        this.ULTIMATE_DURATION = 5000;
+        this.ULTIMATE_BURST_DAMAGE = 50;
+
+        this.ULTIMATE_LASER_DAMAGE_PER_TICK = 2;
+        this.ULTIMATE_LASER_TICK = 20; // 0.02 second
+
+        this.ULTIMATE_LASER_WIDTH_MULTIPLIER = 3;
+        this.ULTIMATE_LASER_FIRE_SPACING = 20;
+        this.ULTIMATE_LASER_SPIN_SPEED = 8;
+        this.ULTIMATE_FIRE_RING_SPEED = 700;
+
+        // 3D spiral laser settings
+        this.ULTIMATE_LASER_FIRE_SPACING = 14;
+        this.ULTIMATE_LASER_SPIN_SPEED = 7;
+
+        this.ULTIMATE_LASER_STRANDS = 5;
+        this.ULTIMATE_LASER_RADIUS = 32;
+        this.ULTIMATE_LASER_WAVE_LENGTH = 50;
+        this.ULTIMATE_LASER_CORE_SCALE = 0.38;
+        this.ULTIMATE_LASER_START_OFFSET = 45;
+
         this.attackSpeedEnergy = 0;
         this.ATTACK_SPEED_BAR_MAX = 100;
         this.ATTACK_SPEED_PER_10_POINTS = 0.10;
@@ -128,6 +158,12 @@ class ArrayBoom extends Phaser.Scene {
 
         // === ATTACK DAMAGE POINT (PLACEHOLDER) ===
         this.attackDamagePointCount = 0;
+
+        // === JOKER BOSS (TWEAKABLE) ===
+        this.jokerBoss = null;
+        this.jokerSpawned = false;
+        this.JOKER_SPAWN_DELAY = 30000;
+        this.JOKER_SCORE_POINTS = 300;
     }
 
     preload() {
@@ -149,9 +185,10 @@ class ArrayBoom extends Phaser.Scene {
         this.load.image("queenBullet", "card_clubs_suit.png");
 
         // === DROP SYSTEM ASSETS ===
-        this.load.image("energyDrop", "card_joker_red.png");
-        this.load.image("attackSpeedDrop", "card_joker_black.png");
-        this.load.image("attackDamageDrop", "card_back.png");
+        this.load.image("pointDrop", "card_back.png");
+
+        this.load.image("card_joker_red_asset", "card_joker_red.png");
+        this.load.image("card_joker_black_asset", "card_joker_black.png");
 
         // For animation
         this.load.image("whitePuff00", "whitePuff00.png");
@@ -162,7 +199,7 @@ class ArrayBoom extends Phaser.Scene {
         this.load.bitmapFont("rocketSquare", "KennyRocketSquare_0.png", "KennyRocketSquare.fnt");
 
         this.load.audio("hitSound", "impactMetal_light_000.ogg");
-        this.load.audio("backgroundMusic", "上海アリス幻樂団 - 世界は可愛く出来ている.mp3");
+        this.load.audio("backgroundMusic", "全然不思議じゃないお祓い棒.mp3");
     }
 
     shootAtPlayer(enemy) {
@@ -230,10 +267,12 @@ class ArrayBoom extends Phaser.Scene {
     }
 
     // === KING ELITE SHOOTING PATTERN ===
-    // Shoots 8 bullets in a fan aimed at the player
+    // Alternates between 7 and 8 bullets in a fan aimed at the player
     shootKingFan(enemy) {
         let my = this.my;
-        let count = this.KING_BULLET_COUNT;
+        // Alternating bullet count: starts at 7, then 8, then 7, etc.
+        let count = enemy.fanToggle === 0 ? 7 : 8;
+        enemy.fanToggle = enemy.fanToggle === 0 ? 1 : 0;
         let spreadAngle = Math.PI * 2 / 3; // 120° fan arc — tweak here
 
         // Direction to player
@@ -258,7 +297,7 @@ class ArrayBoom extends Phaser.Scene {
 
     isEliteOnScreen() {
         for (let enemy of this.my.sprite.enemy) {
-            if ((enemy.type === "jack" || enemy.type === "queen" || enemy.type === "king") && enemy.visible && !enemy.dead) {
+            if ((enemy.type === "jack" || enemy.type === "queen" || enemy.type === "king" || enemy.type === "joker") && enemy.visible && !enemy.dead) {
                 return true;
             }
         }
@@ -300,11 +339,19 @@ class ArrayBoom extends Phaser.Scene {
         this.z = this.input.keyboard.addKey("Z");
         this.shift = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SHIFT);
         this.r = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.R);
+        this.x = this.input.keyboard.addKey("X");
+
+        // === DEBUG SPAWN KEYS ===
+        this.jKey = this.input.keyboard.addKey("J");
+        this.qKey = this.input.keyboard.addKey("Q");
+        this.kKey = this.input.keyboard.addKey("K");
+        this.mKey = this.input.keyboard.addKey("M");
+        this.bKey = this.input.keyboard.addKey("B");
 
         this.playerSpeed = 400;
         this.bulletSpeed = 800;
 
-        document.getElementById('description').innerHTML = '<h2>Escape the Card Game!</h2><br>LEFT: left // RIGHT: right // UP: up // DOWN: down // Z: fire/emit // SHIFT: slow down // R: restart';
+        document.getElementById('description').innerHTML = '<h2>Escape the Card Game!</h2><br>LEFT: left // RIGHT: right // UP: up // DOWN: down // Z: fire/emit // X: ultimate // SHIFT: slow down // R: restart<br>DEBUG: J: Jack // Q: Queen // K: King // M: Joker';
 
         my.text.score = this.add.bitmapText(350, 0, "rocketSquare", "Score " + this.myScore);
         my.text.lives = this.add.bitmapText(430, 20, "rocketSquare", "Lives " + this.lives);
@@ -317,12 +364,12 @@ class ArrayBoom extends Phaser.Scene {
 
         let barY = game.config.height - 60;
         this.add.bitmapText(10, barY - 30, "rocketSquare", "Ultimate").setDepth(3);
-        this.ultimateBarBg = this.add.rectangle(10, barY, 104, 14, 0x333333).setOrigin(0, 0).setDepth(1);
+        this.ultimateBarBg = this.add.rectangle(10, barY, 160, 14, 0x333333).setOrigin(0, 0).setDepth(1);
         this.ultimateBarFill = this.add.rectangle(12, barY + 2, 0, 10, 0x6666ff).setOrigin(0, 0).setDepth(2);
 
         let barY2 = game.config.height - 20;
         this.add.bitmapText(10, barY2 - 30, "rocketSquare", "Atk Spd").setDepth(3);
-        this.attackSpeedBarBg = this.add.rectangle(10, barY2, 104, 14, 0x333333).setOrigin(0, 0).setDepth(1);
+        this.attackSpeedBarBg = this.add.rectangle(10, barY2, 160, 14, 0x333333).setOrigin(0, 0).setDepth(1);
         this.attackSpeedBarFill = this.add.rectangle(12, barY2 + 2, 0, 10, 0x00cc00).setOrigin(0, 0).setDepth(2);
 
         this.gameStartTime = this.time.now;
@@ -335,17 +382,30 @@ class ArrayBoom extends Phaser.Scene {
         let my = this.my;
         let dt = delta / 1000;
 
-        if (this.isGameOver && Phaser.Input.Keyboard.JustDown(this.r)) {
+        if ((this.isGameOver || this.isGameWon) && Phaser.Input.Keyboard.JustDown(this.r)) {
             this.restartGame();
             return;
         }
-        if (this.isGameOver) return;
+
+        if (this.isGameOver || this.isGameWon) return;
         if (this.gameFrozen) return;
+
+        // === DEBUG SPAWN KEYS ===
+        if (Phaser.Input.Keyboard.JustDown(this.jKey)) { this.spawnJacks(); }
+        if (Phaser.Input.Keyboard.JustDown(this.qKey)) { this.spawnQueen(); }
+        if (Phaser.Input.Keyboard.JustDown(this.kKey)) { this.spawnKing(); }
+        if (Phaser.Input.Keyboard.JustDown(this.mKey)) { this.spawnJoker(); }
+        if (Phaser.Input.Keyboard.JustDown(this.bKey)) {
+            this.energyPointCount = this.ULTIMATE_MAX;
+            this.attackSpeedEnergy = this.ATTACK_SPEED_BAR_MAX;
+            this.attackSpeedPointCount = 0;
+            this.updateProgressBars();
+        }
 
         this.bg.tilePositionY -= 2;
 
         // === BASIC SPAWNS — BLOCKED WHEN ELITE IS ON SCREEN ===
-        if (!this.isEliteOnScreen()) {
+        if (!this.isEliteOnScreen() && !this.isJokerFightActive()) {
             if (this.time.now > this.lastClubSpawn + this.clubSpawnRate) {
                 this.spawnClubs();
                 this.lastClubSpawn = this.time.now;
@@ -381,6 +441,16 @@ class ArrayBoom extends Phaser.Scene {
             this.spawnKing();
             this.kingSpawned = true;
         }
+        
+        // === JOKER BOSS SPAWN CHECK ===
+        if (
+            this.kingDefeatedTime > 0 &&
+            !this.jokerSpawned &&
+            this.time.now > this.kingDefeatedTime + this.JOKER_SPAWN_DELAY
+        ) {
+            this.spawnJoker();
+            this.jokerSpawned = true;
+        }
 
         this.fireRate = 200;
 
@@ -412,6 +482,15 @@ class ArrayBoom extends Phaser.Scene {
 
         if (this.invincible && !this.isRespawning) {
             my.sprite.Alice.alpha = Math.floor(this.time.now / 80) % 2 === 0 ? 1 : 0.3;
+        }
+
+        // === ULTIMATE INPUT ===
+        if (
+            Phaser.Input.Keyboard.JustDown(this.x) &&
+            this.energyPointCount >= this.ULTIMATE_MAX &&
+            !this.ultimateActive
+        ) {
+            this.useUltimate();
         }
 
         // === PLAYER BULLET FIRING WITH ATTACK PATTERN TIERS ===
@@ -525,11 +604,21 @@ class ArrayBoom extends Phaser.Scene {
                         enemy.y = enemy.targetY;
                         enemy.state = "shooting";
                         enemy.lastShot = this.time.now;
+                        // King's jacks: random fire rate between 1-2 seconds each cycle
+                        if (enemy.isKingJack) {
+                            enemy.currentFireRate = 1000 + Math.random() * 1000;
+                        }
                     }
                 } else if (enemy.state === "shooting") {
-                    if (this.time.now > enemy.lastShot + this.JACK_FIRE_RATE) {
+                    // King's jacks use randomized fire rate; regular jacks use fixed rate
+                    let fireRate = enemy.isKingJack ? enemy.currentFireRate : this.JACK_FIRE_RATE;
+                    if (this.time.now > enemy.lastShot + fireRate) {
                         this.shootJackVolley(enemy);
                         enemy.lastShot = this.time.now;
+                        // King's jacks: pick a new random interval for next shot
+                        if (enemy.isKingJack) {
+                            enemy.currentFireRate = 1000 + Math.random() * 1000;
+                        }
                     }
                 }
             }
@@ -581,6 +670,12 @@ class ArrayBoom extends Phaser.Scene {
             }
         }
 
+        // === JOKER BOSS UPDATE ===
+        if (this.jokerBoss && this.jokerBoss.active) {
+            this.jokerBoss.update(this.time.now, delta, dt);
+        }
+
+
         // === ENEMY BULLET COLLISION WITH PLAYER (REDUCED HITBOX) ===
         for (let i = my.sprite.enemyBullet.length - 1; i >= 0; i--) {
             let bullet = my.sprite.enemyBullet[i];
@@ -598,6 +693,24 @@ class ArrayBoom extends Phaser.Scene {
                 bullet.y < -bullet.displayHeight || bullet.y > game.config.height + bullet.displayHeight) {
                 bullet.destroy();
                 my.sprite.enemyBullet.splice(i, 1);
+            }
+        }
+
+        // === JOKER BOSS SPECIAL BULLET COLLISIONS ===
+        if (this.jokerBoss && this.jokerBoss.active) {
+            let jokerBullets = this.jokerBoss.spiralBullets
+                .concat(this.jokerBoss.giantBullets)
+                .concat(this.jokerBoss.clubSweepBullets)
+                .concat(this.jokerBoss.playerCenteredBullets)
+                .concat(this.jokerBoss.fanBullets)
+                .concat(this.jokerBoss.explodingFanBullets)
+                .concat(this.jokerBoss.miniBullets);
+
+            for (let i = jokerBullets.length - 1; i >= 0; i--) {
+                let bullet = jokerBullets[i];
+                if (!this.invincible && !this.isRespawning && this.collidesPlayer(bullet, my.sprite.Alice)) {
+                    this.playerHit();
+                }
             }
         }
 
@@ -745,6 +858,7 @@ class ArrayBoom extends Phaser.Scene {
             }
         }
 
+        this.updateUltimate(delta);
         this.updateProgressBars();
     }
 
@@ -784,9 +898,9 @@ class ArrayBoom extends Phaser.Scene {
     }
 
     updateProgressBars() {
-        let ultimateFillWidth = (this.energyPointCount / this.ULTIMATE_MAX) * 100;
+        let ultimateFillWidth = (this.energyPointCount / this.ULTIMATE_MAX) * 156;
         this.ultimateBarFill.width = Math.max(0, ultimateFillWidth);
-        let atkSpeedFillWidth = (this.attackSpeedEnergy / this.ATTACK_SPEED_BAR_MAX) * 100;
+        let atkSpeedFillWidth = (this.attackSpeedEnergy / this.ATTACK_SPEED_BAR_MAX) * 156;
         this.attackSpeedBarFill.width = Math.max(0, atkSpeedFillWidth);
     }
 
@@ -822,6 +936,361 @@ class ArrayBoom extends Phaser.Scene {
         this.my.sprite.trackingBullet.push(bullet);
     }
 
+    useUltimate() {
+        let my = this.my;
+
+        // Spend all ultimate energy
+        this.energyPointCount = 0;
+        this.updateProgressBars();
+
+        // Fire ring that flies outward
+        this.createUltimateFireRing(my.sprite.Alice.x, my.sprite.Alice.y);
+
+        // Clear all enemy bullets immediately
+        this.clearAllEnemyBullets();
+
+        // Deal initial burst damage to all enemies
+        this.damageAllEnemies(this.ULTIMATE_BURST_DAMAGE);
+
+        // Start forward fire laser
+        this.ultimateActive = true;
+        this.ultimateTimer = this.ULTIMATE_DURATION;
+        this.ultimateLaserDamageTimer = 0;
+
+        this.createUltimateFireLaser();
+    }
+
+    createUltimateFireRing(x, y) {
+        let count = 36;
+
+        for (let i = 0; i < count; i++) {
+            let angle = (i / count) * Math.PI * 2;
+
+            let fire = this.add.sprite(x, y, "fire");
+            fire.setScale(0.6);
+            fire.setDepth(6);
+
+            fire.dirX = Math.cos(angle);
+            fire.dirY = Math.sin(angle);
+            fire.speed = this.ULTIMATE_FIRE_RING_SPEED;
+            fire.rotation = angle;
+            fire.spinSpeed = 10;
+
+            this.ultimateFireRingBullets.push(fire);
+        }
+    }
+
+    createUltimateFireLaser() {
+        // Clear old laser parts just in case
+        for (let part of this.ultimateLaserParts) {
+            part.destroy();
+        }
+        this.ultimateLaserParts = [];
+
+        let playerY = this.my.sprite.Alice.y - this.ULTIMATE_LASER_START_OFFSET;
+        let rows = Math.ceil(playerY / this.ULTIMATE_LASER_FIRE_SPACING) + 8;
+
+        for (let r = 0; r < rows; r++) {
+            for (let s = 0; s < this.ULTIMATE_LASER_STRANDS; s++) {
+                let fire = this.add.sprite(
+                    this.my.sprite.Alice.x,
+                    this.my.sprite.Alice.y,
+                    "fire"
+                );
+
+                fire.setScale(this.ULTIMATE_LASER_CORE_SCALE);
+                fire.setDepth(5);
+
+                fire.laserRow = r;
+                fire.laserStrand = s;
+
+                // Two strands are opposite each other, like twisted rope
+                fire.phaseOffset = (s / this.ULTIMATE_LASER_STRANDS) * Math.PI * 2;
+
+                // Slight randomness makes it feel more organic, not too mechanical
+                fire.randomOffset = Math.random() * 0.4 - 0.2;
+                fire.baseScale = this.ULTIMATE_LASER_CORE_SCALE + Math.random() * 0.08;
+
+                this.ultimateLaserParts.push(fire);
+            }
+        }
+    }
+
+    clearAllEnemyBullets() {
+        // Normal enemy bullets
+        for (let bullet of this.my.sprite.enemyBullet) {
+            bullet.destroy();
+        }
+        this.my.sprite.enemyBullet = [];
+
+        // Joker boss special bullets
+        if (this.jokerBoss) {
+            let jokerBulletGroups = [
+                this.jokerBoss.spiralBullets,
+                this.jokerBoss.giantBullets,
+                this.jokerBoss.clubSweepBullets,
+                this.jokerBoss.playerCenteredBullets,
+                this.jokerBoss.fanBullets,
+                this.jokerBoss.explodingFanBullets,
+                this.jokerBoss.miniBullets
+            ];
+
+            for (let group of jokerBulletGroups) {
+                for (let bullet of group) {
+                    bullet.destroy();
+                }
+                group.length = 0;
+            }
+        }
+    }
+
+    damageAllEnemies(amount) {
+        let enemies = [...this.my.sprite.enemy];
+
+        for (let enemy of enemies) {
+            if (enemy.dead || !enemy.visible) continue;
+
+            enemy.hp -= amount;
+
+            if (enemy.hp <= 0 && !enemy.dead) {
+                this.killEnemy(enemy);
+            }
+        }
+    }
+
+    updateUltimate(delta) {
+        let dt = delta / 1000;
+
+        // Update outward fire ring even if laser is not active anymore
+        this.updateUltimateFireRing(dt);
+
+        if (!this.ultimateActive) return;
+
+        this.ultimateTimer -= delta;
+        this.ultimateLaserDamageTimer -= delta;
+
+        // Keep fire laser attached to player and update spiral visual
+        this.updateUltimateFireLaser(delta);
+
+        // Damage and clear bullets every 0.01 second
+        if (this.ultimateLaserDamageTimer <= 0) {
+            this.damageEnemiesTouchingUltimateLaser(this.ULTIMATE_LASER_DAMAGE_PER_TICK);
+            this.clearEnemyBulletsTouchingUltimateLaser();
+
+            this.ultimateLaserDamageTimer = this.ULTIMATE_LASER_TICK;
+        }
+
+        if (this.ultimateTimer <= 0) {
+            this.ultimateActive = false;
+            this.destroyUltimateFireLaser();
+        }
+    }
+
+    updateUltimateFireRing(dt) {
+        let w = game.config.width;
+        let h = game.config.height;
+
+        for (let i = this.ultimateFireRingBullets.length - 1; i >= 0; i--) {
+            let fire = this.ultimateFireRingBullets[i];
+
+            fire.x += fire.dirX * fire.speed * dt;
+            fire.y += fire.dirY * fire.speed * dt;
+            fire.rotation += fire.spinSpeed * dt;
+
+            // Fire ring also clears enemy bullets it touches
+            this.clearEnemyBulletsTouchingSprite(fire);
+
+            if (
+                fire.x < -fire.displayWidth ||
+                fire.x > w + fire.displayWidth ||
+                fire.y < -fire.displayHeight ||
+                fire.y > h + fire.displayHeight
+            ) {
+                fire.destroy();
+                this.ultimateFireRingBullets.splice(i, 1);
+            }
+        }
+    }
+
+    updateUltimateFireLaser(delta) {
+        let my = this.my;
+
+        let playerX = my.sprite.Alice.x;
+        let playerY = my.sprite.Alice.y - this.ULTIMATE_LASER_START_OFFSET;
+
+        let t = this.time.now / 1000;
+        let rows = Math.ceil(playerY / this.ULTIMATE_LASER_FIRE_SPACING) + 8;
+
+        let index = 0;
+
+        for (let r = 0; r < rows; r++) {
+            for (let s = 0; s < this.ULTIMATE_LASER_STRANDS; s++) {
+                let fire = this.ultimateLaserParts[index];
+
+                if (fire) {
+                    let yOffset = r * this.ULTIMATE_LASER_FIRE_SPACING;
+
+                    // Main rope spiral:
+                    // angle changes with time and also changes along the laser length.
+                    let ropeAngle =
+                        t * this.ULTIMATE_LASER_SPIN_SPEED +
+                        (yOffset / this.ULTIMATE_LASER_WAVE_LENGTH) * Math.PI * 2 +
+                        fire.phaseOffset +
+                        fire.randomOffset;
+
+                    // This makes the strand wrap left and right around the center line
+                    let xOffset = Math.cos(ropeAngle) * this.ULTIMATE_LASER_RADIUS;
+
+                    // This is the fake front/back depth
+                    let depth = Math.sin(ropeAngle);
+
+                    // When the flame is in front, make it bigger/brighter.
+                    // When behind, make it smaller/dimmer.
+                    let scale = fire.baseScale + (depth + 1) * 0.13;
+                    let alpha = 0.35 + (depth + 1) * 0.30;
+
+                    // Tiny waving motion makes it feel like flame, not a perfect math rope
+                    let flameWiggle = Math.sin(t * 18 + r * 0.45 + s * 2) * 4;
+
+                    fire.x = playerX + xOffset + flameWiggle;
+                    fire.y = playerY - yOffset;
+
+                    fire.setScale(scale);
+                    fire.alpha = alpha;
+
+                    // Front strand should appear above the back strand
+                    fire.setDepth(depth > 0 ? 8 : 4);
+
+                    // Rotate the sprite itself so it feels alive
+                    fire.rotation += (depth > 0 ? 12 : 8) * (delta / 1000);
+                }
+
+                index++;
+            }
+        }
+    }
+
+    destroyUltimateFireLaser() {
+        for (let part of this.ultimateLaserParts) {
+            part.destroy();
+        }
+
+        this.ultimateLaserParts = [];
+    }
+
+    damageEnemiesTouchingUltimateLaser(amount) {
+        if (!this.ultimateActive) return;
+
+        let my = this.my;
+        let playerX = my.sprite.Alice.x;
+        let playerY = my.sprite.Alice.y - this.ULTIMATE_LASER_START_OFFSET;
+
+        let laserWidth = my.sprite.Alice.displayWidth * this.ULTIMATE_LASER_WIDTH_MULTIPLIER;
+
+        let enemies = [...this.my.sprite.enemy];
+
+        for (let enemy of enemies) {
+            if (enemy.dead || !enemy.visible) continue;
+
+            let withinX = Math.abs(enemy.x - playerX) <= laserWidth / 2 + enemy.displayWidth / 2;
+            let withinY = enemy.y <= playerY && enemy.y >= -enemy.displayHeight;
+
+            if (withinX && withinY) {
+                enemy.hp -= amount;
+
+                if (enemy.hp <= 0 && !enemy.dead) {
+                    this.killEnemy(enemy);
+                }
+            }
+        }
+    }
+
+    clearEnemyBulletsTouchingUltimateLaser() {
+        if (!this.ultimateActive) return;
+
+        let my = this.my;
+        let playerX = my.sprite.Alice.x;
+        let playerY = my.sprite.Alice.y - this.ULTIMATE_LASER_START_OFFSET;
+
+        let laserWidth = my.sprite.Alice.displayWidth * this.ULTIMATE_LASER_WIDTH_MULTIPLIER;
+
+        // Normal enemy bullets
+        for (let i = this.my.sprite.enemyBullet.length - 1; i >= 0; i--) {
+            let bullet = this.my.sprite.enemyBullet[i];
+
+            let withinX = Math.abs(bullet.x - playerX) <= laserWidth / 2 + bullet.displayWidth / 2;
+            let withinY = bullet.y <= playerY && bullet.y >= -bullet.displayHeight;
+
+            if (withinX && withinY) {
+                bullet.destroy();
+                this.my.sprite.enemyBullet.splice(i, 1);
+            }
+        }
+
+        // Joker boss special bullets
+        if (this.jokerBoss) {
+            let jokerBulletGroups = [
+                this.jokerBoss.spiralBullets,
+                this.jokerBoss.giantBullets,
+                this.jokerBoss.clubSweepBullets,
+                this.jokerBoss.playerCenteredBullets,
+                this.jokerBoss.fanBullets,
+                this.jokerBoss.explodingFanBullets,
+                this.jokerBoss.miniBullets
+            ];
+
+            for (let group of jokerBulletGroups) {
+                for (let i = group.length - 1; i >= 0; i--) {
+                    let bullet = group[i];
+
+                    let withinX = Math.abs(bullet.x - playerX) <= laserWidth / 2 + bullet.displayWidth / 2;
+                    let withinY = bullet.y <= playerY && bullet.y >= -bullet.displayHeight;
+
+                    if (withinX && withinY) {
+                        bullet.destroy();
+                        group.splice(i, 1);
+                    }
+                }
+            }
+        }
+    }
+
+    clearEnemyBulletsTouchingSprite(sprite) {
+        // Normal enemy bullets
+        for (let i = this.my.sprite.enemyBullet.length - 1; i >= 0; i--) {
+            let bullet = this.my.sprite.enemyBullet[i];
+
+            if (this.collides(sprite, bullet)) {
+                bullet.destroy();
+                this.my.sprite.enemyBullet.splice(i, 1);
+            }
+        }
+
+        // Joker boss special bullets
+        if (this.jokerBoss) {
+            let jokerBulletGroups = [
+                this.jokerBoss.spiralBullets,
+                this.jokerBoss.giantBullets,
+                this.jokerBoss.clubSweepBullets,
+                this.jokerBoss.playerCenteredBullets,
+                this.jokerBoss.fanBullets,
+                this.jokerBoss.explodingFanBullets,
+                this.jokerBoss.miniBullets
+            ];
+
+            for (let group of jokerBulletGroups) {
+                for (let i = group.length - 1; i >= 0; i--) {
+                    let bullet = group[i];
+
+                    if (this.collides(sprite, bullet)) {
+                        bullet.destroy();
+                        group.splice(i, 1);
+                    }
+                }
+            }
+        }
+    }
+
     createTrackingExplosion(x, y, explosionDmg) {
         this.add.sprite(x, y, "whitePuff03").setScale(0.2).play("puff");
 
@@ -853,6 +1322,34 @@ class ArrayBoom extends Phaser.Scene {
         }
         if (enemy.type === "queen") {
             this.queenDefeatedTime = this.time.now;
+        }
+        if (enemy.type === "king") {
+            this.kingDefeatedTime = this.time.now;
+        }
+
+        // === JOKER PHASE TRANSITION ===
+        if (enemy.type === "joker" && enemy.jokerBoss) {
+            let jokerBoss = enemy.jokerBoss;
+
+            this.hitSound.play();
+
+            jokerBoss.transitionToNextPhase();
+
+            enemy.dead = true;
+            enemy.destroy();
+
+            // Only final phase gives rewards and ends the game
+            if (jokerBoss.dead) {
+                this.spawnJokerEnergyDrops(enemy.x, enemy.y, enemy.maxHp);
+                this.myScore += enemy.scorePoints;
+                this.updateScore();
+
+                jokerBoss.cleanup();
+
+                this.gameWin();
+            }
+
+            return;
         }
 
         // === DROP SPAWNING: count equals enemy's max HP ===
@@ -942,6 +1439,7 @@ class ArrayBoom extends Phaser.Scene {
         this.myScore = 0;
         this.lives = 3;
         this.isGameOver = false;
+        this.isGameWon = false;
         this.isRespawning = false;
         this.gameFrozen = false;
         this.invincible = false;
@@ -962,6 +1460,14 @@ class ArrayBoom extends Phaser.Scene {
         this.queenSpawned = false;
         this.queenDefeatedTime = 0;
         this.kingSpawned = false;
+        this.kingDefeatedTime = 0;
+
+        this.jokerSpawned = false;
+        if (this.jokerBoss) {
+            this.jokerBoss.active = false;
+            this.jokerBoss.dead = false;
+            this.jokerBoss.cleanup();
+        }
 
         this.spadesUnlocked = false;
         this.heartsUnlocked = false;
@@ -974,33 +1480,66 @@ class ArrayBoom extends Phaser.Scene {
         this.my.sprite.drops = [];
 
         this.scene.restart();
+
+        this.ultimateActive = false;
+        this.ultimateTimer = 0;
+        this.ultimateLaserDamageTimer = 0;
+
+        this.destroyUltimateFireLaser();
+
+        for (let fire of this.ultimateFireRingBullets) {
+            fire.destroy();
+        }
+        this.ultimateFireRingBullets = [];
     }
 
-    spawnDrop(x, y, type) {
+    spawnDrop(x, y, type, energyValue) {
         let drop;
-        let scale = 0.20;
 
+        // Smaller unified point size
+        let scale = 0.2;
+
+        // All points use the same asset
+        drop = this.add.sprite(x, y, "pointDrop");
+
+        // Different colors still show different point types
         if (type === "energy") {
-            drop = this.add.sprite(x, y, "energyDrop");
-            drop.setTint(0x00ffff);
+            drop.setTint(0x00ffff);        // blue/cyan
         } else if (type === "attackSpeed") {
-            drop = this.add.sprite(x, y, "attackSpeedDrop");
-            drop.setTint(0xffff00);
+            drop.setTint(0xffff00);        // yellow
         } else if (type === "attackDamage") {
-            drop = this.add.sprite(x, y, "attackDamageDrop");
-            drop.setTint(0xff6600);
+            drop.setTint(0xff6600);        // orange
         }
 
         drop.setScale(scale);
         drop.dropType = type;
         drop.speed = this.DROP_SPEED;
+        drop.energyValue = energyValue || 1;
+
         this.my.sprite.drops.push(drop);
+    }
+
+    // === JOKER PHASE DEATH ENERGY DROPS ===
+    // Spawns larger-value energy pickups to avoid performance issues
+    // from spawning hundreds of individual +1 drops.
+    spawnJokerEnergyDrops(x, y, totalEnergy) {
+        let dropCount = 10;
+        let energyPerDrop = totalEnergy / dropCount;
+
+        for (let d = 0; d < dropCount; d++) {
+            let offsetX = (Math.random() - 0.5) * 40;
+            let offsetY = (Math.random() - 0.5) * 40;
+            this.spawnDrop(x + offsetX, y + offsetY, "energy", energyPerDrop);
+        }
     }
 
     pickupDrop(drop) {
         if (drop.dropType === "energy") {
-            this.energyPointCount = Math.min(this.energyPointCount + 1, this.ULTIMATE_MAX);
-            this.attackSpeedEnergy = Math.min(this.attackSpeedEnergy + 1, this.ATTACK_SPEED_BAR_MAX);
+            let value = drop.energyValue || 1;
+            this.energyPointCount = Math.min(this.energyPointCount + value, this.ULTIMATE_MAX);
+            this.attackSpeedEnergy = Math.min(this.attackSpeedEnergy + value, this.ATTACK_SPEED_BAR_MAX);
+            this.myScore += value;
+            this.updateScore();
         } else if (drop.dropType === "attackSpeed") {
             this.attackSpeedPointCount++;
         } else if (drop.dropType === "attackDamage") {
@@ -1029,7 +1568,6 @@ class ArrayBoom extends Phaser.Scene {
         enemy.speed = 120;
         this.my.sprite.enemy.push(enemy);
     }
-    
     spawnHearts() {
         let enemy = this.add.sprite(Math.random() * game.config.width, -20, "card_hearts");
         enemy.setScale(0.5);
@@ -1062,7 +1600,7 @@ class ArrayBoom extends Phaser.Scene {
         let targetY = this.JACK_MOVE_DISTANCE * game.config.height;
 
         let jack1 = this.add.sprite(game.config.width * 0.25, -30, "card_jack");
-        jack1.setScale(0.5);
+        jack1.setScale(0.7);
         jack1.scorePoints = 50;
         jack1.type = "jack";
         jack1.hp = this.ENEMY_HP_JACK;
@@ -1074,7 +1612,7 @@ class ArrayBoom extends Phaser.Scene {
         this.my.sprite.enemy.push(jack1);
 
         let jack2 = this.add.sprite(game.config.width * 0.75, -30, "card_jack");
-        jack2.setScale(0.5);
+        jack2.setScale(0.7);
         jack2.scorePoints = 50;
         jack2.type = "jack";
         jack2.hp = this.ENEMY_HP_JACK;
@@ -1090,7 +1628,7 @@ class ArrayBoom extends Phaser.Scene {
         let targetY = this.QUEEN_MOVE_DISTANCE * game.config.height;
 
         let queen = this.add.sprite(game.config.width / 2, -50, "card_queen");
-        queen.setScale(0.5);
+        queen.setScale(1);
         queen.scorePoints = 100;
         queen.type = "queen";
         queen.hp = this.ENEMY_HP_QUEEN;
@@ -1109,7 +1647,7 @@ class ArrayBoom extends Phaser.Scene {
         let targetY = this.KING_MOVE_DISTANCE * game.config.height;
 
         let king = this.add.sprite(game.config.width / 2, -50, "card_king");
-        king.setScale(0.5);
+        king.setScale(1);
         king.scorePoints = 200;
         king.type = "king";
         king.hp = this.ENEMY_HP_KING;
@@ -1118,6 +1656,7 @@ class ArrayBoom extends Phaser.Scene {
         king.targetY = targetY;
         king.lastShot = 0;
         king.lastJackSpawn = 0;
+        king.fanToggle = 0;                  // Starts with 7 bullets, then alternates to 8
         this.my.sprite.enemy.push(king);
     }
 
@@ -1137,7 +1676,7 @@ class ArrayBoom extends Phaser.Scene {
 
         for (let posX of positions) {
             let jack = this.add.sprite(posX, -30, "card_jack");
-            jack.setScale(0.5);
+            jack.setScale(0.7);
             jack.scorePoints = 50;
             jack.type = "jack";
             jack.hp = this.ENEMY_HP_JACK;
@@ -1147,8 +1686,22 @@ class ArrayBoom extends Phaser.Scene {
             jack.targetY = targetY;
             jack.lastShot = 0;
             jack.speed = this.JACK_SPEED;
+            jack.currentFireRate = 1000 + Math.random() * 1000; // Random 1-2s interval
             this.my.sprite.enemy.push(jack);
         }
+    }
+
+    // === SPAWN JOKER BOSS (3-PHASE FRAMEWORK) ===
+    // Debug: press M to spawn. No attack patterns or phase behavior implemented yet.
+    spawnJoker() {
+        if (this.jokerSpawned) return;
+        this.jokerSpawned = true;
+        this.jokerBoss = new JokerBoss(this);
+        this.jokerBoss.activate();
+    }
+
+    isJokerFightActive() {
+        return this.jokerBoss && this.jokerBoss.active && !this.jokerBoss.dead;
     }
 
     gameOver() {
@@ -1182,6 +1735,60 @@ class ArrayBoom extends Phaser.Scene {
             fontSize: "32px",
             color: "#ffffff"
         }).setOrigin(0.5);
+    }
+
+    gameWin() {
+        if (this.isGameWon) return;
+
+        this.isGameWon = true;
+        this.gameFrozen = true;
+
+        // Stop background music if needed
+        if (this.bgm) {
+            this.bgm.stop();
+        }
+
+        // Clear enemy bullets
+        for (let bullet of this.my.sprite.enemyBullet) {
+            bullet.destroy();
+        }
+        this.my.sprite.enemyBullet = [];
+
+        // Clear Joker bullets
+        if (this.jokerBoss) {
+            this.jokerBoss.cleanup();
+        }
+
+        // Victory overlay
+        this.add.rectangle(
+            game.config.width / 2,
+            game.config.height / 2,
+            game.config.width,
+            game.config.height,
+            0x000000,
+            0.75
+        ).setDepth(100);
+
+        this.add.bitmapText(
+            game.config.width / 2 - 170,
+            game.config.height / 2 - 80,
+            "rocketSquare",
+            "VICTORY!"
+        ).setScale(2).setDepth(101);
+
+        this.add.bitmapText(
+            game.config.width / 2 - 230,
+            game.config.height / 2,
+            "rocketSquare",
+            "You defeated Joker!"
+        ).setScale(1).setDepth(101);
+
+        this.add.bitmapText(
+            game.config.width / 2 - 230,
+            game.config.height / 2 + 50,
+            "rocketSquare",
+            "Press R to restart"
+        ).setScale(1).setDepth(101);
     }
 
 }
