@@ -832,11 +832,18 @@ class ArrayBoom extends Phaser.Scene {
         for (let i = my.sprite.drops.length - 1; i >= 0; i--) {
             let drop = my.sprite.drops[i];
 
+            if (drop.isScattering) continue;
+
+            // Recovery points become collectible when the player reappears.
+            const canPickupDrop = !this.isRespawning ||
+                (drop.dropType === "power" && my.sprite.Alice.visible);
+            if (drop.dropType === "power" && !canPickupDrop) continue;
+
             let dx = my.sprite.Alice.x - drop.x;
             let dy = my.sprite.Alice.y - drop.y;
             let distToPlayer = Math.sqrt(dx * dx + dy * dy);
 
-            if (distToPlayer < this.DROP_MAGNET_RANGE && !this.isRespawning) {
+            if (distToPlayer < this.DROP_MAGNET_RANGE && canPickupDrop) {
                 if (distToPlayer > 0) {
                     drop.x += (dx / distToPlayer) * this.DROP_MAGNET_SPEED * dt;
                     drop.y += (dy / distToPlayer) * this.DROP_MAGNET_SPEED * dt;
@@ -845,7 +852,7 @@ class ArrayBoom extends Phaser.Scene {
                 drop.y += drop.speed * dt;
             }
 
-            if (!this.isRespawning && this.collidesPickup(drop, my.sprite.Alice)) {
+            if (canPickupDrop && this.collidesPickup(drop, my.sprite.Alice)) {
                 this.pickupDrop(drop);
                 drop.destroy();
                 my.sprite.drops.splice(i, 1);
@@ -1380,15 +1387,13 @@ class ArrayBoom extends Phaser.Scene {
         this.lives--;
         this.updateLivesDisplay();
 
-        // === DEATH PENALTY: Ultimate resets to 0, attack speed bar loses 40% ===
-        this.energyPointCount = 0;
-        if (this.attackSpeedEnergy > 40) {
-            this.attackSpeedEnergy -= 40;
-        } else {
-            this.attackSpeedEnergy = 0;
-        }
+        // Drop the Power lost on this hit as recoverable points.
+        const lostPower = Math.min(40, this.attackSpeedEnergy);
+        this.attackSpeedEnergy -= lostPower;
+        this.spawnDeathPowerDrops(this.my.sprite.Alice.x, this.my.sprite.Alice.y, lostPower);
         this.attackSpeedPointCount = 0;
         this.attackDamagePointCount = 0;
+        this.updateProgressBars();
 
         this.add.sprite(this.my.sprite.Alice.x, this.my.sprite.Alice.y, "whitePuff03")
             .setScale(0.5).play("puff");
@@ -1409,6 +1414,32 @@ class ArrayBoom extends Phaser.Scene {
             this.gameFrozen = false;
             this.respawnPlayer();
         });
+    }
+
+    spawnDeathPowerDrops(x, y, totalPower) {
+        const powerPerDrop = 5;
+        const dropCount = Math.ceil(totalPower / powerPerDrop);
+
+        for (let index = 0; index < dropCount; index++) {
+            const value = Math.min(powerPerDrop, totalPower - index * powerPerDrop);
+            const drop = this.spawnDrop(x, y, "power", value);
+            const angle = -Math.PI + (index + 0.5) * Math.PI / dropCount;
+            const scatterDistance = 100;
+            const halfWidth = drop.displayWidth / 2;
+            const halfHeight = drop.displayHeight / 2;
+            drop.isScattering = true;
+
+            this.tweens.add({
+                targets: drop,
+                x: Phaser.Math.Clamp(x + Math.cos(angle) * scatterDistance, halfWidth, game.config.width - halfWidth),
+                y: Phaser.Math.Clamp(y + Math.sin(angle) * scatterDistance, halfHeight, game.config.height - halfHeight),
+                duration: 500,
+                ease: "Sine.easeOut",
+                onComplete: () => {
+                    drop.isScattering = false;
+                }
+            });
+        }
     }
 
     respawnPlayer() {
@@ -1509,6 +1540,8 @@ class ArrayBoom extends Phaser.Scene {
             drop.setTint(0xffff00);        // yellow
         } else if (type === "attackDamage") {
             drop.setTint(0xff6600);        // orange
+        } else if (type === "power") {
+            drop.setTint(0xff66ff);        // pink Power recovery point
         }
 
         drop.setScale(scale);
@@ -1517,6 +1550,7 @@ class ArrayBoom extends Phaser.Scene {
         drop.energyValue = energyValue || 1;
 
         this.my.sprite.drops.push(drop);
+        return drop;
     }
 
     // === JOKER PHASE DEATH ENERGY DROPS ===
@@ -1534,7 +1568,10 @@ class ArrayBoom extends Phaser.Scene {
     }
 
     pickupDrop(drop) {
-        if (drop.dropType === "energy") {
+        if (drop.dropType === "power") {
+            const value = drop.energyValue || 1;
+            this.attackSpeedEnergy = Math.min(this.attackSpeedEnergy + value, this.ATTACK_SPEED_BAR_MAX);
+        } else if (drop.dropType === "energy") {
             let value = drop.energyValue || 1;
             this.energyPointCount = Math.min(this.energyPointCount + value, this.ULTIMATE_MAX);
             this.attackSpeedEnergy = Math.min(this.attackSpeedEnergy + value, this.ATTACK_SPEED_BAR_MAX);
@@ -1709,9 +1746,7 @@ class ArrayBoom extends Phaser.Scene {
 
         this.isGameOver = true;
 
-        // === DEATH PENALTY ON GAME OVER: Ultimate resets to 0, attack speed bar loses 40% ===
-        this.energyPointCount = 0;
-        this.attackSpeedEnergy = Math.max(0, Math.floor(this.attackSpeedEnergy * 0.6));
+        // playerHit handles the Power loss and preserves Ultimate energy.
         this.attackSpeedPointCount = 0;
         this.attackDamagePointCount = 0;
         this.updateProgressBars();
